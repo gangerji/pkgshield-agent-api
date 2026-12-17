@@ -104,8 +104,9 @@ makes retries safe (10-minute replay cache, no double charge).
 ## Payment
 
 x402 `exact` scheme, USDC on Base
-(`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`). Invalid input is rejected
-with HTTP 400 **before** the payment gate, so you are never charged for a
+(`0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913`). Unpaid requests return HTTP 402 with x402 `accepts` (even with an empty
+body, for discovery probes). With a payment header, invalid input is
+rejected with HTTP 400 before settlement, so you are never charged for a
 malformed request.
 
 ## Notes & limits

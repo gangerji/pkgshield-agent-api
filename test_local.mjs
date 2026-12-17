@@ -158,7 +158,7 @@ for (const p of ["/.well-known/x402", "/.well-known/agent-card.json", "/openapi.
     r.status === 402 && r.data.accepts[0].maxAmountRequired === "25000");
 }
 
-// --- validation before payment (400, never 402) ---
+// --- unpaid invalid/empty -> 402 challenge; paid invalid -> 400 before settle ---
 for (const [label, path, body] of [
   ["bad ecosystem", "/v1/check-package", { ecosystem: "cargo", name: "serde" }],
   ["bad npm name", "/v1/check-package", { ecosystem: "npm", name: "../etc/passwd" }],
@@ -169,8 +169,10 @@ for (const [label, path, body] of [
   ["invalid package.json", "/v1/audit-manifest", { manifest_type: "package.json", content: "{nope" }],
   ["empty manifest", "/v1/audit-manifest", { manifest_type: "requirements.txt", content: "# nothing\n" }],
 ]) {
-  const r = await call("POST", path, body); // no payment header on purpose
-  check(`invalid input 400 before payment: ${label}`, r.status === 400);
+  const unpaid = await call("POST", path, body);
+  check(`unpaid invalid input 402 challenge: ${label}`, unpaid.status === 402);
+  const r = await call("POST", path, body, paid);
+  check(`paid invalid input 400 before settle: ${label}`, r.status === 400);
 }
 
 // --- check-package SAFE / BLOCK ---
@@ -265,7 +267,10 @@ for (const [label, path, body] of [
 {
   const r = await call("POST", "/mcp",
     { jsonrpc: "2.0", id: 5, method: "tools/call", params: { name: "check_package_trust", arguments: { ecosystem: "nope", name: "x" } } });
-  check("MCP invalid input 400 before payment", r.status === 400);
+  check("MCP unpaid invalid input 402 challenge", r.status === 402);
+  const r2 = await call("POST", "/mcp",
+    { jsonrpc: "2.0", id: 6, method: "tools/call", params: { name: "check_package_trust", arguments: { ecosystem: "nope", name: "x" } } }, paid);
+  check("MCP paid invalid input 400 before settle", r2.status === 400);
 }
 
 // --- idempotency replay ---
