@@ -1,0 +1,14 @@
+# PkgShield Agent API — Cloudflare Worker config.
+# Verify PUBLIC_BASE_URL after deployment (배포 후 확인).
+# PAY_TO_ADDRESS must be set as a dashboard variable/secret — never commit
+# a wallet private key, and do not hardcode the address in worker.js.
+name = "pkgshield"
+main = "worker.js"
+compatibility_date = "2026-12-01"
+
+[vars]
+X402_SANDBOX = "false"
+X402_NETWORK = "base"
+FACILITATOR_URL = "https://facilitator.payai.network"
+PUBLIC_BASE_URL = "https://pkgshield.carisdevil.workers.dev"
+# PAY_TO_ADDRESS = "<your Base wallet address>"  # set in dashboard / wrangler secret
