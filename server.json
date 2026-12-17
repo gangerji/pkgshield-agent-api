@@ -1,1 +1,17 @@
-{"$schema":"https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json","description":"Package trust checks, slopsquatting detection, and dependency-manifest audits for AI agents, paid per call via x402.","name":"io.github.gangerji/pkgshield-agent-api","remotes":[{"type":"streamable-http","url":"https://pkgshield-agent-api.carisdevil.workers.dev/mcp"}],"repository":{"source":"github","url":"https://github.com/gangerji/pkgshield-agent-api"},"title":"PkgShield Agent API","version":"1.0.0"}
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "description": "Package trust, slopsquatting, and manifest audits for AI agents via x402.",
+  "name": "io.github.gangerji/pkgshield-agent-api",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://pkgshield-agent-api.carisdevil.workers.dev/mcp"
+    }
+  ],
+  "repository": {
+    "source": "github",
+    "url": "https://github.com/gangerji/pkgshield-agent-api"
+  },
+  "title": "PkgShield Agent API",
+  "version": "1.0.0"
+}
