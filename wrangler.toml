@@ -10,5 +10,5 @@ compatibility_date = "2026-12-01"
 X402_SANDBOX = "false"
 X402_NETWORK = "base"
 FACILITATOR_URL = "https://facilitator.payai.network"
-PUBLIC_BASE_URL = "https://pkgshield.carisdevil.workers.dev"
+PUBLIC_BASE_URL = "https://pkgshield-agent-api.carisdevil.workers.dev"
 # PAY_TO_ADDRESS = "<your Base wallet address>"  # set in dashboard / wrangler secret

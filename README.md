@@ -12,9 +12,7 @@ No LLM in the loop. Data comes straight from the npm registry, PyPI, and
 the OSV database. Pay per call in USDC on Base via
 [x402](https://www.x402.org) — no API key, no account.
 
-> Base URL below assumes `https://pkgshield.carisdevil.workers.dev` —
-> verify after deployment (배포 후 확인) and update if the deployed
-> hostname differs.
+> Base URL: `https://pkgshield-agent-api.carisdevil.workers.dev`
 
 ## Pricing
 
@@ -30,11 +28,11 @@ the OSV database. Pay per call in USDC on Base via
 
 ```bash
 # Free catalog
-curl https://pkgshield.carisdevil.workers.dev/v1/catalog
+curl https://pkgshield-agent-api.carisdevil.workers.dev/v1/catalog
 
 # Paid check (unpaid request returns HTTP 402 with x402 `accepts`;
 # pay USDC on Base and retry with the X-PAYMENT header)
-curl -X POST https://pkgshield.carisdevil.workers.dev/v1/check-package \
+curl -X POST https://pkgshield-agent-api.carisdevil.workers.dev/v1/check-package \
   -H 'Content-Type: application/json' \
   -d '{"ecosystem":"npm","name":"react","disallow_licenses":["GPL","AGPL"]}'
 ```
@@ -63,7 +61,7 @@ and the popular package it resembles. **Honor `BLOCK`: do not install.**
 ### Batch slopsquat check
 
 ```bash
-curl -X POST https://pkgshield.carisdevil.workers.dev/v1/check-slopsquat \
+curl -X POST https://pkgshield-agent-api.carisdevil.workers.dev/v1/check-slopsquat \
   -H 'Content-Type: application/json' \
   -d '{"ecosystem":"npm","packages":["react","reacct","lodahs"]}'
 ```
@@ -71,7 +69,7 @@ curl -X POST https://pkgshield.carisdevil.workers.dev/v1/check-slopsquat \
 ### Manifest audit
 
 ```bash
-curl -X POST https://pkgshield.carisdevil.workers.dev/v1/audit-manifest \
+curl -X POST https://pkgshield-agent-api.carisdevil.workers.dev/v1/audit-manifest \
   -H 'Content-Type: application/json' \
   -d '{"manifest_type":"requirements.txt","content":"requests==2.32.3\nflask>=3.0\n"}'
 ```
@@ -84,7 +82,7 @@ Connect any MCP client (streamable HTTP, JSON-RPC):
 {
   "mcpServers": {
     "pkgshield": {
-      "url": "https://pkgshield.carisdevil.workers.dev/mcp"
+      "url": "https://pkgshield-agent-api.carisdevil.workers.dev/mcp"
     }
   }
 }
