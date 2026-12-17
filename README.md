@@ -161,3 +161,4 @@ deploy`) and setting environment variables:
 | `X402_NETWORK` | no | Default `base` (`base-mainnet` / `eip155:8453` also accepted) |
 | `PUBLIC_BASE_URL` | recommended | Absolute HTTPS base URL for discovery documents |
 | `X402_SANDBOX` | no | `true` for local testing only; default `false` (fail-closed) |
+
