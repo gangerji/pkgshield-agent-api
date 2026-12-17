@@ -2,7 +2,7 @@
 # Verify PUBLIC_BASE_URL after deployment (배포 후 확인).
 # PAY_TO_ADDRESS must be set as a dashboard variable/secret — never commit
 # a wallet private key, and do not hardcode the address in worker.js.
-name = "pkgshield"
+name = "pkgshield-agent-api"
 main = "worker.js"
 compatibility_date = "2026-12-01"
 

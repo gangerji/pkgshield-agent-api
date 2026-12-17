@@ -14,11 +14,13 @@ const PRICES = {
   "/v1/check-package": 10000,    // $0.01
   "/v1/check-slopsquat": 10000,  // $0.01
   "/v1/audit-manifest": 25000,   // $0.025
+  "/v1/check-install-risk": 15000, // $0.015
 }; // USDC atomic units (6 decimals)
 const DESCRIPTIONS = {
   "/v1/check-package": "Package trust check: existence, age, downloads, maintainers, OSV vulnerabilities, license policy, slopsquat risk, SAFE/CAUTION/BLOCK decision ($0.01)",
   "/v1/check-slopsquat": "Slopsquatting detection for 1-20 package names: existence, closest popular package, edit distance, decision ($0.01)",
   "/v1/audit-manifest": "Dependency manifest audit (package.json / requirements.txt, up to 50 packages): OSV vulnerabilities, license violations, slopsquat suspects ($0.025)",
+  "/v1/check-install-risk": "Install-time execution risk: npm lifecycle script patterns (remote pipe-to-shell, secret access, encoded payloads), publisher change, provenance attestation, dormant-package revival; PyPI sdist-only source builds and yanked files. SAFE/CAUTION/BLOCK with findings ($0.015)",
 };
 const UA = "PkgShield-Agent-API/1.0";
 // Only these upstream hosts may ever be fetched (SSRF allowlist).
@@ -222,16 +224,22 @@ function validateAuditManifest(p) {
     deps,
   };
 }
+function validateInstallRisk(p) {
+  const ecosystem = validateEcosystem(p?.ecosystem);
+  return { ecosystem, name: validateName(ecosystem, p?.name), version: validateVersion(p?.version) };
+}
 function validateToolInput(name, args) {
   if (name === "check_package_trust") return validateCheckPackage(args || {});
   if (name === "detect_slopsquatting") return validateSlopsquat(args || {});
   if (name === "audit_dependency_manifest") return validateAuditManifest(args || {});
+  if (name === "check_install_risk") return validateInstallRisk(args || {});
   throw new Error(`unknown tool: ${name}`);
 }
 const PATH_TO_TOOL = {
   "/v1/check-package": "check_package_trust",
   "/v1/check-slopsquat": "detect_slopsquatting",
   "/v1/audit-manifest": "audit_dependency_manifest",
+  "/v1/check-install-risk": "check_install_risk",
 };
 const TOOL_TO_PATH = Object.fromEntries(Object.entries(PATH_TO_TOOL).map(([p, t]) => [t, p]));
 
@@ -640,6 +648,202 @@ async function auditManifest(input) {
   };
 }
 
+// ---------- tool: check_install_risk ----------
+// Install-time execution risk: lifecycle script command patterns (npm),
+// publisher/provenance/dormancy signals, and sdist-only source builds (PyPI).
+// Metadata only — tarballs/sdists are never downloaded or executed.
+function scriptFinding(id, severity, title, evidence, recommendation) {
+  return { id, severity, title, evidence: String(evidence || "").slice(0, 160), recommendation };
+}
+function analyzeScriptPatterns(scriptName, command) {
+  const cmd = String(command || "");
+  const out = [];
+  const add = (id, severity, title, recommendation) =>
+    out.push(scriptFinding(id, severity, title, `${scriptName}: ${cmd}`, recommendation));
+  if (/\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(sh|bash|zsh)\b/i.test(cmd) ||
+      /\b(sh|bash|zsh)\s+-c\s+["']?\$\(\s*(curl|wget)\b/i.test(cmd))
+    add("remote_pipe_shell", "critical", "Install script pipes remote code into a shell",
+      "Do not install; this downloads and executes arbitrary remote code at install time.");
+  else if (/\b(curl|wget|Invoke-WebRequest|Invoke-Expression|iwr|iex)\b/i.test(cmd) && /https?:\/\//i.test(cmd))
+    add("remote_download", "high", "Install script downloads from the network",
+      "Inspect what is downloaded and why before installing.");
+  if (/\beval\s*\(|\bnode\s+(--eval|-e)\b|\bpython[0-9.]*\s+-c\b|powershell(\.exe)?\s+[^&|;]*-(enc|EncodedCommand)\b/i.test(cmd))
+    add("dynamic_eval", "high", "Install script evaluates code dynamically",
+      "Inspect the evaluated code before installing.");
+  if (/base64\s+(-d|--decode)\b|\batob\s*\(|Buffer\.from\([^)]*['"]base64['"]\)/i.test(cmd) ||
+      /[A-Za-z0-9+/]{80,}={0,2}/.test(cmd))
+    add("base64_payload", "high", "Install script contains an encoded payload",
+      "Decode and inspect the payload before installing.");
+  if (/\.ssh\b|id_rsa|\.npmrc\b|\.aws\b|process\.env\.[A-Z_]*(TOKEN|SECRET|KEY|PASSWORD)|\$(HOME|USERPROFILE)[\\/]\.config/i.test(cmd))
+    add("secret_access", "critical", "Install script references credentials or secret files",
+      "Do not install; install scripts have no legitimate need for your credentials.");
+  if (/https?:\/\/[^\s"']+/i.test(cmd) && !out.some((f) => f.id === "remote_download" || f.id === "remote_pipe_shell"))
+    add("network_endpoint", "medium", "Install script references a network endpoint",
+      "Check why installation needs network access.");
+  if (/chmod\s+\+x|\.(exe|dll|so|dylib)\b/i.test(cmd))
+    add("binary_exec", "medium", "Install script executes or marks a binary executable",
+      "Verify the binary's origin and signature before installing.");
+  return out;
+}
+function installRiskResult(base, findings, signals, notTested) {
+  const seen = new Set();
+  const deduped = findings.filter((f) => {
+    const k = `${f.id}\n${f.evidence}`;
+    if (seen.has(k)) return false;
+    seen.add(k); return true;
+  });
+  const weights = { critical: 45, high: 25, medium: 10, low: 3 };
+  const risk = Math.min(100, deduped.reduce((s, f) => s + (weights[f.severity] || 0), 0));
+  const decision = deduped.some((f) => f.severity === "critical") || risk >= 70 ? "BLOCK"
+    : risk >= 20 || deduped.some((f) => f.severity === "high") ? "CAUTION" : "SAFE";
+  const recommendation = decision === "BLOCK"
+    ? "Do not install this version; a critical install-time risk signal was found."
+    : decision === "CAUTION"
+      ? "Review the findings before installing; consider pinning a previous version or using --ignore-scripts."
+      : "No install-time risk signals found in registry metadata.";
+  return { ...base, risk_score: risk, decision, findings: deduped, signals,
+    recommendation, not_tested: notTested, checked_at: new Date().toISOString() };
+}
+async function checkInstallRisk(input) {
+  const { ecosystem, name, version } = input;
+  if (ecosystem === "npm") {
+    const notTested = [
+      "tarball file contents are not downloaded or inspected",
+      "install script file contents (e.g. install.js) are not inspected, only command strings in registry metadata",
+    ];
+    const { status, data } = await fetchJson(`https://registry.npmjs.org/${encodeURIComponent(name)}`);
+    if (status === 404 || !data)
+      return installRiskResult({ ecosystem, name, version, exists: false, version_exists: false },
+        [scriptFinding("package_not_found", "critical", "Package does not exist on npm", name,
+          "Do not install; check for a hallucinated or typosquatted name.")], {}, notTested);
+    const target = version || data["dist-tags"]?.latest || null;
+    const versionMeta = target ? data.versions?.[target] : null;
+    if (!versionMeta)
+      return installRiskResult({ ecosystem, name, version: target, exists: true, version_exists: false },
+        [scriptFinding("version_not_found", "critical", "Requested version does not exist", `${name}@${target}`,
+          "Do not install; verify the version string.")], {}, notTested);
+    const findings = [];
+    const scripts = versionMeta.scripts && typeof versionMeta.scripts === "object" ? versionMeta.scripts : {};
+    const lifecycle = ["preinstall", "install", "postinstall"]
+      .filter((s) => typeof scripts[s] === "string" && scripts[s].trim());
+    if (lifecycle.length)
+      findings.push(scriptFinding("install_script_present",
+        lifecycle.includes("postinstall") ? "medium" : "low",
+        `Package runs lifecycle scripts at install time (${lifecycle.join(", ")})`,
+        lifecycle.map((s) => `${s}: ${scripts[s]}`).join("; "),
+        "Legitimate for native builds, but review the commands; --ignore-scripts disables them."));
+    for (const s of lifecycle) findings.push(...analyzeScriptPatterns(s, scripts[s]));
+    const dist = versionMeta.dist || {};
+    const provenance = !!dist.attestations;
+    if (!provenance)
+      findings.push(scriptFinding("no_provenance", "low", "No npm provenance attestation for this version",
+        `${name}@${target}`, "Provenance is still uncommon; treat as a weak signal only."));
+    if (dist.tarball) {
+      let host = null;
+      try { host = new URL(dist.tarball).hostname; } catch { /* malformed */ }
+      if (host && host !== "registry.npmjs.org")
+        findings.push(scriptFinding("external_tarball_host", "high", "Tarball is hosted outside the npm registry",
+          dist.tarball, "Verify the external host is the project's own infrastructure."));
+    }
+    if (!dist.integrity)
+      findings.push(scriptFinding("missing_integrity", "medium", "No integrity hash in registry metadata",
+        `${name}@${target}`, "Without an integrity hash the tarball cannot be verified."));
+    const publisher = versionMeta._npmUser?.name || null;
+    const maintainers = Array.isArray(data.maintainers) ? data.maintainers.map((m) => m?.name).filter(Boolean) : [];
+    const publisherIsMaintainer = publisher ? maintainers.includes(publisher) : null;
+    if (publisher && publisherIsMaintainer === false)
+      findings.push(scriptFinding("publisher_not_maintainer", "medium",
+        "Version publisher is not in the current maintainer list", publisher,
+        "Check whether maintainership changed hands recently."));
+    // Previous published version, for publisher-change and dormancy signals.
+    const times = data.time || {};
+    const ordered = Object.keys(data.versions || {})
+      .filter((v) => times[v] && !Number.isNaN(Date.parse(times[v])))
+      .sort((a, b) => Date.parse(times[a]) - Date.parse(times[b]));
+    const idx = ordered.indexOf(target);
+    const previous = idx > 0 ? ordered[idx - 1] : null;
+    const previousPublisher = previous ? data.versions[previous]?._npmUser?.name || null : null;
+    if (publisher && previousPublisher && publisher !== previousPublisher)
+      findings.push(scriptFinding("publisher_changed", "high",
+        "Publisher changed since the previous version", `${previousPublisher} -> ${publisher}`,
+        "Account takeover and maintainer handover look identical here; verify the change is legitimate."));
+    let gapDays = null;
+    if (previous && times[target] && times[previous])
+      gapDays = Math.round((Date.parse(times[target]) - Date.parse(times[previous])) / 86400000);
+    if (gapDays !== null && gapDays > 365 && ageDays(times[target]) !== null && ageDays(times[target]) < 90)
+      findings.push(scriptFinding("dormant_revival", "high",
+        `Package was dormant ${gapDays} days before this recent release`,
+        `${previous} (${times[previous]}) -> ${target} (${times[target]})`,
+        "Long-dormant packages suddenly releasing are a known takeover pattern; verify before upgrading."));
+    return installRiskResult(
+      { ecosystem, name, version: target, exists: true, version_exists: true },
+      findings,
+      { lifecycle_scripts: { preinstall: lifecycle.includes("preinstall"),
+          install: lifecycle.includes("install"), postinstall: lifecycle.includes("postinstall") },
+        provenance_attestation: provenance, publisher, publisher_is_maintainer: publisherIsMaintainer,
+        previous_version: previous, previous_publisher: previousPublisher,
+        target_published_at: times[target] || null,
+        previous_published_at: previous ? times[previous] : null, gap_days: gapDays,
+        tarball_host: dist.tarball ? (() => { try { return new URL(dist.tarball).hostname; } catch { return null; } })() : null,
+        file_count: dist.fileCount ?? null, unpacked_size: dist.unpackedSize ?? null },
+      notTested);
+  }
+  // PyPI
+  const notTested = [
+    "setup.py / build-backend code inside the sdist is not downloaded or inspected",
+    "PyPI attestations (PEP 740) are not checked by this endpoint",
+  ];
+  const { status, data } = await fetchJson(`https://pypi.org/pypi/${encodeURIComponent(name)}/json`);
+  if (status === 404 || !data?.info)
+    return installRiskResult({ ecosystem, name, version, exists: false, version_exists: false },
+      [scriptFinding("package_not_found", "critical", "Package does not exist on PyPI", name,
+        "Do not install; check for a hallucinated or typosquatted name.")], {}, notTested);
+  const target = version || data.info.version || null;
+  const files = (target === data.info.version && Array.isArray(data.urls) && data.urls.length)
+    ? data.urls : (data.releases?.[target] || []);
+  if (!files.length)
+    return installRiskResult({ ecosystem, name, version: target, exists: true, version_exists: false },
+      [scriptFinding("version_not_found", "critical", "Requested version has no release files", `${name}==${target}`,
+        "Do not install; verify the version string.")], {}, notTested);
+  const findings = [];
+  const hasWheel = files.some((f) => f.packagetype === "bdist_wheel");
+  const hasSdist = files.some((f) => f.packagetype === "sdist");
+  const allYanked = files.every((f) => f.yanked);
+  if (hasSdist && !hasWheel)
+    findings.push(scriptFinding("sdist_only_install_executes_code", "medium",
+      "Only an sdist is published; pip will build from source and run build code",
+      files.map((f) => f.filename).filter(Boolean).join(", "),
+      "Prefer a version with a wheel, or inspect the sdist build code first."));
+  if (allYanked)
+    findings.push(scriptFinding("all_files_yanked", "high", "All files for this version are yanked",
+      `${name}==${target}`, "Yanked releases were withdrawn by the maintainer; do not install."));
+  const uploadOf = (fs) => (fs || []).map((f) => f.upload_time_iso_8601 || f.upload_time)
+    .filter(Boolean).sort()[0] || null;
+  const releases = Object.entries(data.releases || {})
+    .map(([v, fs]) => ({ v, t: uploadOf(fs) })).filter((r) => r.t)
+    .sort((a, b) => Date.parse(a.t) - Date.parse(b.t));
+  const rIdx = releases.findIndex((r) => r.v === target);
+  const previous = rIdx > 0 ? releases[rIdx - 1] : null;
+  const targetUploaded = uploadOf(files) || (rIdx >= 0 ? releases[rIdx].t : null);
+  let gapDays = null;
+  if (previous && targetUploaded)
+    gapDays = Math.round((Date.parse(targetUploaded) - Date.parse(previous.t)) / 86400000);
+  if (gapDays !== null && gapDays > 365 && ageDays(targetUploaded) !== null && ageDays(targetUploaded) < 90)
+    findings.push(scriptFinding("dormant_revival", "high",
+      `Package was dormant ${gapDays} days before this recent release`,
+      `${previous.v} (${previous.t}) -> ${target} (${targetUploaded})`,
+      "Long-dormant packages suddenly releasing are a known takeover pattern; verify before upgrading."));
+  return installRiskResult(
+    { ecosystem, name, version: target, exists: true, version_exists: true },
+    findings,
+    { has_wheel: hasWheel, has_sdist: hasSdist, file_count: files.length,
+      total_size_bytes: files.reduce((s, f) => s + (typeof f.size === "number" ? f.size : 0), 0),
+      all_yanked: allYanked, requires_python: data.info.requires_python || null,
+      provenance_attestation: null, previous_version: previous?.v || null,
+      target_published_at: targetUploaded, previous_published_at: previous?.t || null, gap_days: gapDays },
+    notTested);
+}
+
 // ---------- catalog / discovery ----------
 const TOOLS = [
   {
@@ -683,6 +887,22 @@ const TOOLS = [
       truncated: { type: "boolean" }, summary: { type: "object" }, findings: { type: "array" } } },
     example: { manifest_type: "requirements.txt", content: "requests==2.32.3\nflask>=3.0\n" },
   },
+  {
+    name: "check_install_risk", endpoint: "POST /v1/check-install-risk", price_usd: 0.015,
+    description: DESCRIPTIONS["/v1/check-install-risk"],
+    input_schema: { type: "object", properties: {
+      ecosystem: { type: "string", enum: ["npm", "pypi"], example: "npm" },
+      name: { type: "string", example: "esbuild" },
+      version: { type: "string", example: "0.24.0" },
+    }, required: ["ecosystem", "name"] },
+    output_schema: { type: "object", properties: {
+      exists: { type: "boolean" }, version_exists: { type: "boolean" },
+      risk_score: { type: "integer" },
+      decision: { type: "string", enum: ["SAFE", "CAUTION", "BLOCK"] },
+      findings: { type: "array" }, signals: { type: "object" },
+      recommendation: { type: "string" }, not_tested: { type: "array" } } },
+    example: { ecosystem: "npm", name: "esbuild" },
+  },
 ];
 function catalog(base) {
   return {
@@ -718,6 +938,14 @@ package, does OSV list vulnerabilities, does the license pass your policy?
   {"manifest_type":"requirements.txt","content":"requests==2.32.3\\n"}.
   Audits up to 50 dependencies: OSV vulnerabilities, license violations,
   slopsquat suspects, per-package action KEEP/REVIEW/UPGRADE/REMOVE_OR_REPLACE.
+- POST ${base}/v1/check-install-risk — $0.015.
+  Body: {"ecosystem":"npm","name":"esbuild","version":"0.24.0"}
+  Install-time execution risk: npm lifecycle script patterns (remote
+  pipe-to-shell, secret access, encoded payloads), publisher change,
+  provenance attestation, dormant-package revival; PyPI sdist-only
+  source builds and yanked files. Returns findings with severity and
+  evidence, signals, risk_score 0-100, decision SAFE / CAUTION / BLOCK,
+  and not_tested limits. Metadata only; nothing is downloaded or executed.
 - POST ${base}/mcp — MCP JSON-RPC (tools/list and get_service_catalog free; other tools/call paid per tool).
 
 ## Payment
@@ -760,7 +988,7 @@ function openApiDoc(env, base) {
     openapi: "3.1.0",
     info: { title: "PkgShield Agent API", version: "1.0.0",
       description: "Package trust checks, slopsquatting detection, and dependency-manifest audits for AI agents. Paid per call via x402 (USDC on Base).",
-      "x-guidance": "Start with GET /v1/catalog (free). Before installing an LLM-suggested package call POST /v1/check-package ($0.01, {ecosystem, name, version?, disallow_licenses?}) and honor decision BLOCK. For a list of suggested names use POST /v1/check-slopsquat ($0.01, {ecosystem, packages[1-20]}). For a whole manifest use POST /v1/audit-manifest ($0.025, {manifest_type, content}). Unpaid requests return HTTP 402 with x402 accepts; pay USDC on Base and retry with the X-PAYMENT header. Idempotency-Key makes retries safe. MCP at POST /mcp." },
+      "x-guidance": "Start with GET /v1/catalog (free). Before installing an LLM-suggested package call POST /v1/check-package ($0.01, {ecosystem, name, version?, disallow_licenses?}) and honor decision BLOCK. For a list of suggested names use POST /v1/check-slopsquat ($0.01, {ecosystem, packages[1-20]}). For a whole manifest use POST /v1/audit-manifest ($0.025, {manifest_type, content}). Before running an install, call POST /v1/check-install-risk ($0.015, {ecosystem, name, version?}) and honor decision BLOCK. Unpaid requests return HTTP 402 with x402 accepts; pay USDC on Base and retry with the X-PAYMENT header. Idempotency-Key makes retries safe. MCP at POST /mcp." },
     servers: [{ url: base }],
     ...(env.PAY_TO_ADDRESS ? { "x-discovery": { ownershipProofs: [env.PAY_TO_ADDRESS] } } : {}),
     paths,
@@ -857,6 +1085,7 @@ async function runTool(name, validatedInput) {
   if (name === "check_package_trust") return checkPackageTrust(validatedInput);
   if (name === "detect_slopsquatting") return detectSlopsquatting(validatedInput);
   if (name === "audit_dependency_manifest") return auditManifest(validatedInput);
+  if (name === "check_install_risk") return checkInstallRisk(validatedInput);
   throw new Error(`unknown tool: ${name}`);
 }
 async function handleMcp(request, env, base) {

@@ -1,6 +1,6 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "description": "Package trust, slopsquatting, and manifest audits for AI agents via x402.",
+  "description": "Package trust, slopsquatting, manifest audits, and install-time execution risk checks for AI agents via x402.",
   "name": "io.github.gangerji/pkgshield-agent-api",
   "remotes": [
     {

@@ -21,6 +21,7 @@ the OSV database. Pay per call in USDC on Base via
 | `POST /v1/check-package` | `check_package_trust` | $0.01 | Existence, latest version, age, monthly downloads (npm), maintainers, deprecation, slopsquat risk, OSV vulnerabilities, license + policy check, risk score 0–100, `SAFE` / `CAUTION` / `BLOCK` |
 | `POST /v1/check-slopsquat` | `detect_slopsquatting` | $0.01 | Batch-check 1–20 suggested names: existence, closest popular package, edit distance, per-name decision |
 | `POST /v1/audit-manifest` | `audit_dependency_manifest` | $0.025 | Audit a whole `package.json` or `requirements.txt` (up to 50 deps): vulnerabilities, license violations, slopsquat suspects, per-package action |
+| `POST /v1/check-install-risk` | `check_install_risk` | $0.015 | Install-time execution risk: npm lifecycle script patterns (remote pipe-to-shell, secret access, encoded payloads), publisher change, provenance attestation, dormant-package revival; PyPI sdist-only source builds, yanked files. Findings with severity/evidence + `SAFE` / `CAUTION` / `BLOCK` |
 | `GET /v1/catalog` | — | free | Tool list, prices, schemas, examples |
 | `POST /mcp` | MCP | per tool | `get_service_catalog` free; paid tools priced as above |
 
@@ -66,6 +67,23 @@ curl -X POST https://pkgshield-agent-api.carisdevil.workers.dev/v1/check-slopsqu
   -d '{"ecosystem":"npm","packages":["react","reacct","lodahs"]}'
 ```
 
+### Install-time risk check
+
+Before running an install, check what installation itself would execute.
+This is the check that catches the account-takeover pattern: a dormant
+package suddenly releases a version, published by someone new, whose
+postinstall script reaches for the network or your credentials.
+
+```bash
+curl -X POST https://pkgshield-agent-api.carisdevil.workers.dev/v1/check-install-risk \
+  -H 'Content-Type: application/json' \
+  -d '{"ecosystem":"npm","name":"esbuild"}'
+```
+
+Findings carry severity and evidence; `not_tested` states the limits
+(tarball/sdist contents are never downloaded or executed — registry
+metadata only).
+
 ### Manifest audit
 
 ```bash
@@ -89,7 +107,7 @@ Connect any MCP client (streamable HTTP, JSON-RPC):
 ```
 
 Tools: `get_service_catalog` (free), `check_package_trust`,
-`detect_slopsquatting`, `audit_dependency_manifest`. Paid tools require an
+`detect_slopsquatting`, `audit_dependency_manifest`, `check_install_risk`. Paid tools require an
 x402 payment header on the `/mcp` request. An `Idempotency-Key` header
 makes retries safe (10-minute replay cache, no double charge).
 
@@ -120,6 +138,10 @@ malformed request.
 - Vulnerability data is OSV; advisories with unknown severity are counted
   as medium.
 - Manifest audits cap at 50 packages (`truncated: true` when capped).
+- Install-risk checks read registry metadata only: npm lifecycle command
+  strings, publisher/provenance/dormancy signals, and PyPI file types.
+  Script files inside the tarball (e.g. `install.js`) and sdist build code
+  are not inspected; the response says so in `not_tested`.
 
 ## Self-hosting / development
 
